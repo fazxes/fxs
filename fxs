@@ -71,6 +71,8 @@ TAILSCALE_KEY_FILE = CONFIG_DIR / "tailscale.key"
 TAILNET_FILE = CONFIG_DIR / "tailnet.txt"
 SSH_FXS_CONFIG = HOME / ".ssh" / "fxs_config"
 PULL_DEFAULT_ROOT = Path(os.environ.get("FXS_PULL_DIR", str(HOME / "sandbox-pulls")))
+# Bracketed so the pattern doesn't match the shell running the check.
+AGENT_ALIVE_CHECK = "pgrep -f '[/]tmp/fxs-agent[.]sock' >/dev/null 2>&1 && echo ALIVE || echo GONE"
 
 EXTRA_PATHS = [
     str(HOME / ".local" / "bin"),
@@ -590,6 +592,8 @@ def split_passthrough(args):
 def sanitize_fx_settings(raw_text):
     data = json.loads(raw_text)
     data.pop("workspaces", None)
+    # Local sources (e.g. a Keychain API key) don't exist in the sandbox; let fx pick the carried-over login.
+    data.pop("credential_source", None)
     data["sandbox"] = "none"
     return json.dumps(data, indent=2) + "\n"
 
@@ -1024,7 +1028,7 @@ def build_base_setup_script(cfg, agents_to_install):
         lines.append("command -v fish >/dev/null 2>&1 || missing+=(fish)")
     lines.extend([
         'if [ "${#missing[@]}" -gt 0 ]; then',
-        "  pkgs=(); for m in \"${missing[@]}\"; do [ \"$m\" = \"rg\" ] && pkgs+=(ripgrep) || ([ \"$m\" = \"mosh-server\" ] && pkgs+=(mosh) || pkgs+=(\"$m\")); done",
+        "  pkgs=(); for m in \"${missing[@]}\"; do case \"$m\" in rg) pkgs+=(ripgrep) ;; mosh-server) pkgs+=(mosh) ;; *) pkgs+=(\"$m\") ;; esac; done",
         '  log "installing packages: ${pkgs[*]}"',
         "  sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq",
         '  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${pkgs[@]}" >/dev/null',
@@ -1973,11 +1977,7 @@ def run_agent_loop(cfg, name, agent_name, agent_args, continue_first=False, resu
         )
         rc = run_interactive_with_image_sync(cfg, name, script)
         first = False
-        alive = remote_exec(
-            cfg, name,
-            "pgrep -f '/tmp/fxs-agent.sock' >/dev/null 2>&1 && echo ALIVE || echo GONE",
-            check=False, capture=True,
-        )
+        alive = remote_exec(cfg, name, AGENT_ALIVE_CHECK, check=False, capture=True)
         still_running = alive.returncode == 0 and "ALIVE" in alive.stdout
         if not still_running and rc == 0:
             exited = True
